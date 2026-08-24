@@ -7,3 +7,6 @@ CHANGELOG*
 
 # Repomix output files
 repomix-output.*
+
+# Local release artifacts
+/dist

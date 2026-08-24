@@ -93,5 +93,11 @@ Command-line flags override config values.
 ## Development
 
 ```sh
-cargo fmt && cargo clippy --all-targets && cargo test && cargo build --release
+just build            # release build → ~/.local/bin/ccost
+just check            # fmt --check, clippy -D warnings, tests, release build
+just run today -v     # debug build + run
+just deploy zapsign   # copy the binary to another host's ~/.local/bin
+just release-build    # static musl binary in dist/
+just release 0.4.0    # bump, tag v0.4.0, push (CI attaches binaries)
+just parity           # compare this month's totals with ccusage
 ```
