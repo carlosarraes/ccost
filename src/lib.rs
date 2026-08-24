@@ -7,6 +7,7 @@ pub mod output;
 pub mod pricing;
 pub mod privacy;
 pub mod sources;
+pub mod ssh;
 pub mod timeframe;
 pub mod types;
 
@@ -74,9 +75,49 @@ pub fn run() -> Result<()> {
         model: cli.model.clone(),
         agents: cli.agent.clone(),
     };
-    let report = aggregate::build(&records, &filters, &pricing, &mut warn);
+    let mut report = aggregate::build(&records, &filters, &pricing, &mut warn);
+    if let Some(hosts) = &cli.ssh {
+        let hosts: Vec<String> = hosts.iter().filter(|h| !h.is_empty()).cloned().collect();
+        let hosts = if hosts.is_empty() {
+            ssh::config_hosts()?
+        } else {
+            hosts
+        };
+        let local = output::json::hostname();
+        let remote: Vec<String> = hosts.into_iter().filter(|h| *h != local).collect();
+        report.set_host(&local);
+        let results = ssh::fetch_reports(&remote, &remote_args(&cli, range));
+        ssh::merge_into(&mut report, results, &mut warn);
+    }
     out.emit(&report, view, pricing.source, &warn);
     Ok(())
+}
+
+/// Arguments for the remote `ccost --json` run: the resolved date range plus filters.
+fn remote_args(cli: &Cli, range: timeframe::DateRange) -> Vec<String> {
+    let mut args = Vec::new();
+    if range.since.is_none() && range.until.is_none() {
+        args.push("all".to_string());
+    }
+    if let Some(s) = range.since {
+        args.push(format!("--since={}", timeframe::iso(s)));
+    }
+    if let Some(u) = range.until {
+        args.push(format!("--until={}", timeframe::iso(u)));
+    }
+    if !cli.project.is_empty() {
+        args.push(format!("--project={}", cli.project.join(",")));
+    }
+    if let Some(m) = &cli.model {
+        args.push(format!("--model={m}"));
+    }
+    if !cli.agent.is_empty() {
+        args.push(format!("--agent={}", cli.agent.join(",")));
+    }
+    if cli.offline {
+        args.push("--offline".into());
+    }
+    args
 }
 
 /// Start of the `since` day in local time, minus a day of slack for clock skew.

@@ -55,6 +55,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub until: Option<String>,
 
+    /// Also run ccost on other machines over SSH and merge: every `Host` in ~/.ssh/config,
+    /// or only the listed ones (comma-separated)
+    #[arg(long, global = true, num_args = 0..=1, value_delimiter = ',', default_missing_value = "")]
+    pub ssh: Option<Vec<String>>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }

@@ -8,6 +8,8 @@ use crate::types::{TokenCounts, UsageRecord, Warnings};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct RowKey {
+    /// Machine the usage came from; empty until a host is assigned.
+    pub host: String,
     pub agent: String,
     /// Compact local `YYYYMMDD`.
     pub date: u32,
@@ -84,6 +86,7 @@ pub fn build(
         }
         let cost = pricing.cost(r, display.as_deref().unwrap_or(""), warn);
         let key = RowKey {
+            host: String::new(),
             agent: r.tool.clone(),
             date: day,
             project: r.project.clone(),
@@ -137,11 +140,25 @@ impl Report {
         self.recompute_totals();
     }
 
+    pub fn set_host(&mut self, host: &str) {
+        for r in &mut self.rows {
+            r.key.host = host.to_string();
+        }
+    }
+
+    pub fn hosts(&self) -> Vec<&str> {
+        let mut hosts: Vec<&str> = self.rows.iter().map(|r| r.key.host.as_str()).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        hosts
+    }
+
     /// Collapse rows onto a coarser key (drop date and/or project), preserving order.
     pub fn fold(&self, keep_date: bool, keep_project: bool) -> Vec<Row> {
         let mut map: BTreeMap<RowKey, Row> = BTreeMap::new();
         for r in &self.rows {
             let key = RowKey {
+                host: r.key.host.clone(),
                 agent: r.key.agent.clone(),
                 date: if keep_date { r.key.date } else { 0 },
                 project: if keep_project {

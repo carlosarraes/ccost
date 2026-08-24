@@ -17,6 +17,8 @@ const COMPACT_THRESHOLD: usize = 100;
 
 #[derive(Tabled)]
 struct Line {
+    #[tabled(rename = "Host")]
+    host: String,
     #[tabled(rename = "Date")]
     date: String,
     #[tabled(rename = "Agent")]
@@ -40,11 +42,14 @@ struct Line {
 }
 
 pub fn render(report: &Report, view: View, out: &Output) -> String {
-    let rows = report.fold(view == View::Daily, out.by_project);
+    let mut rows = report.fold(view == View::Daily, out.by_project);
+    // Keep the totals row meaningful when hosts are shown: sort hosts first.
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
     if rows.is_empty() {
         return format!("No usage found for {}.", describe_range(report));
     }
     let compact = !out.json && super::stdout_is_tty() && terminal_width() < COMPACT_THRESHOLD;
+    let show_host = report.hosts().len() > 1;
     let show_cache_write = rows.iter().any(|r| r.tokens.cache_write > 0);
     let mut lines: Vec<Line> = Vec::new();
     for r in &rows {
@@ -54,6 +59,7 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
             models.sort_by(|a, b| b.1.cost.total_cmp(&a.1.cost));
             for (m, b) in models {
                 lines.push(Line {
+                    host: String::new(),
                     date: String::new(),
                     agent: String::new(),
                     project: String::new(),
@@ -66,6 +72,7 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
         }
     }
     lines.push(Line {
+        host: String::new(),
         date: if view == View::Daily {
             paint("Total".into(), out.color, |s| s.yellow().to_string())
         } else {
@@ -89,18 +96,22 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
     let mut table = Table::new(lines);
     table.with(Style::blank());
     table.modify(Rows::new(1..), Alignment::right());
-    table.modify(Columns::new(0..4), Alignment::left());
-    // Drop columns from the right so earlier indexes stay valid.
+    table.modify(Columns::new(0..5), Alignment::left());
+    // Column indexes: 0 Host, 1 Date, 2 Agent, 3 Project, 4 Models, 5 Input, 6 Output,
+    // 7 Cache Create, 8 Cache Read, 9 Total, 10 Cost. Drop from the right so indexes stay valid.
     let mut drop = Vec::new();
     if compact {
-        drop.extend([8usize, 7, 6]);
+        drop.extend([9usize, 8, 7]);
     } else if !show_cache_write {
-        drop.push(6);
+        drop.push(7);
     }
     if !out.by_project {
-        drop.push(2);
+        drop.push(3);
     }
     if view != View::Daily {
+        drop.push(1);
+    }
+    if !show_host {
         drop.push(0);
     }
     drop.sort_unstable_by(|a, b| b.cmp(a));
@@ -120,6 +131,7 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
 
 fn line(r: &Row, view: View, out: &Output, dim: bool) -> Line {
     Line {
+        host: r.key.host.clone(),
         date: if view == View::Daily {
             out.date_format.format_compact_day(r.key.date)
         } else {
@@ -141,6 +153,7 @@ fn tokens_cells(
 ) -> Line {
     let cell = |v: u64| paint(format_number(v), styled, style);
     Line {
+        host: String::new(),
         date: String::new(),
         agent: String::new(),
         project: String::new(),

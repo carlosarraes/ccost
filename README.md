@@ -32,6 +32,8 @@ ccost --json | jq .totals            # machine-readable (schema v1, summable acr
 ccost --hidden                       # dummy project names for screenshots
 ccost --offline                      # never fetch prices
 ccost config show | init | set output.colored true
+ccost this-month --ssh               # also every `Host` in ~/.ssh/config, merged (adds a Host column)
+ccost this-month --ssh zapsign,mac   # only these hosts
 ```
 
 Dates are inclusive calendar days in the system local timezone.
@@ -80,9 +82,13 @@ omp = "~/.omp/agent/sessions"
 
 Command-line flags override config values.
 
+## Multiple machines
+
+`--ssh` runs `ccost --json` on each host over `ssh -o BatchMode=yes` (so keys must be set up), with the same date range and filters, and merges the rows with the local report. Hosts that are unreachable or lack the binary are reported as warnings and skipped. Remote hosts bucket days in their own local timezone. Install the same `ccost` binary on each host in `~/.local/bin` or `~/.cargo/bin`.
+
 ## JSON
 
-`ccost --json` prints `{ schemaVersion, host, timezone, generatedAt, since, until, rows[], totals, warnings? }` where each row is `{ agent, date, project, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, totalTokens, totalCost, modelsUsed[], modelBreakdowns[] }`. Rows from several hosts can be concatenated and summed.
+`ccost --json` prints `{ schemaVersion, host, timezone, generatedAt, since, until, rows[], totals, warnings? }` where each row is `{ host, agent, date, project, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, totalTokens, totalCost, modelsUsed[], modelBreakdowns[] }`. Rows from several hosts can be concatenated and summed.
 
 ## Development
 

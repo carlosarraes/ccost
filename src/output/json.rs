@@ -1,10 +1,13 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 use chrono::{Local, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::Output;
-use crate::aggregate::{Bucket, Report, Row};
+use crate::aggregate::{Bucket, Report, Row, RowKey};
 use crate::privacy::maybe_hide_project_name;
-use crate::timeframe::iso;
+use crate::timeframe::{DateRange, compact, iso, parse_date};
 use crate::types::{TokenCounts, Warnings};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -13,7 +16,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase")]
 struct Doc<'a> {
     schema_version: u32,
-    host: String,
+    host: &'a str,
     timezone: String,
     generated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,22 +29,30 @@ struct Doc<'a> {
     warnings: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocIn {
+    schema_version: u32,
+    rows: Vec<JsonRow<'static>>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JsonRow<'a> {
-    agent: &'a str,
+    host: Cow<'a, str>,
+    agent: Cow<'a, str>,
     date: String,
     project: String,
     #[serde(flatten)]
     totals: Totals,
-    models_used: Vec<&'a str>,
+    models_used: Vec<Cow<'a, str>>,
     model_breakdowns: Vec<Breakdown<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Breakdown<'a> {
-    model_name: &'a str,
+    model_name: Cow<'a, str>,
     input_tokens: u64,
     output_tokens: u64,
     cache_creation_tokens: u64,
@@ -49,7 +60,7 @@ struct Breakdown<'a> {
     cost: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
     input_tokens: u64,
@@ -71,24 +82,38 @@ impl Totals {
             total_cost: round(cost),
         }
     }
+
+    fn tokens(&self) -> TokenCounts {
+        TokenCounts {
+            input: self.input_tokens,
+            output: self.output_tokens,
+            cache_write: self.cache_creation_tokens,
+            cache_read: self.cache_read_tokens,
+        }
+    }
 }
 
 fn round(v: f64) -> f64 {
     (v * 1_000_000.0).round() / 1_000_000.0
 }
 
-fn json_row<'a>(r: &'a Row, hidden: bool) -> JsonRow<'a> {
+fn json_row<'a>(r: &'a Row, hidden: bool, default_host: &'a str) -> JsonRow<'a> {
     JsonRow {
-        agent: &r.key.agent,
+        host: Cow::Borrowed(if r.key.host.is_empty() {
+            default_host
+        } else {
+            &r.key.host
+        }),
+        agent: Cow::Borrowed(&r.key.agent),
         date: iso(r.key.date),
         project: maybe_hide_project_name(&r.key.project, hidden),
         totals: Totals::from_bucket(r.tokens, r.cost),
-        models_used: r.model_names(),
+        models_used: r.model_names().into_iter().map(Cow::Borrowed).collect(),
         model_breakdowns: r
             .models
             .iter()
             .map(|(m, b): (&'a String, &'a Bucket)| Breakdown {
-                model_name: m,
+                model_name: Cow::Borrowed(m),
                 input_tokens: b.tokens.input,
                 output_tokens: b.tokens.output,
                 cache_creation_tokens: b.tokens.cache_write,
@@ -100,9 +125,10 @@ fn json_row<'a>(r: &'a Row, hidden: bool) -> JsonRow<'a> {
 }
 
 pub fn render(report: &Report, out: &Output, warn: &Warnings) -> String {
+    let host = hostname();
     let doc = Doc {
         schema_version: SCHEMA_VERSION,
-        host: hostname(),
+        host: &host,
         timezone: Local::now().format("%:z").to_string(),
         generated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         since: report.range.since.map(iso),
@@ -110,7 +136,7 @@ pub fn render(report: &Report, out: &Output, warn: &Warnings) -> String {
         rows: report
             .rows
             .iter()
-            .map(|r| json_row(r, out.hidden))
+            .map(|r| json_row(r, out.hidden, &host))
             .collect(),
         totals: Totals::from_bucket(report.totals.tokens, report.totals.cost),
         warnings: warn.lines(),
@@ -118,11 +144,125 @@ pub fn render(report: &Report, out: &Output, warn: &Warnings) -> String {
     serde_json::to_string_pretty(&doc).expect("report serializes")
 }
 
-fn hostname() -> String {
+/// Parse a `ccost --json` document (e.g. produced on another host) back into a report.
+pub fn parse(text: &str) -> anyhow::Result<Report> {
+    let doc: DocIn = serde_json::from_str(text)?;
+    if doc.schema_version != SCHEMA_VERSION {
+        anyhow::bail!("unsupported schemaVersion {}", doc.schema_version);
+    }
+    let rows = doc
+        .rows
+        .into_iter()
+        .map(|r| {
+            let date = compact(parse_date(&r.date)?);
+            let models: BTreeMap<String, Bucket> = r
+                .model_breakdowns
+                .into_iter()
+                .map(|b| {
+                    let tokens = TokenCounts {
+                        input: b.input_tokens,
+                        output: b.output_tokens,
+                        cache_write: b.cache_creation_tokens,
+                        cache_read: b.cache_read_tokens,
+                    };
+                    (
+                        b.model_name.into_owned(),
+                        Bucket {
+                            tokens,
+                            cost: b.cost,
+                        },
+                    )
+                })
+                .collect();
+            Ok(Row {
+                key: RowKey {
+                    host: r.host.into_owned(),
+                    agent: r.agent.into_owned(),
+                    date,
+                    project: r.project,
+                },
+                tokens: r.totals.tokens(),
+                cost: r.totals.total_cost,
+                models,
+            })
+        })
+        .collect::<anyhow::Result<Vec<Row>>>()?;
+    let mut report = Report {
+        range: DateRange::default(),
+        rows,
+        totals: Bucket::default(),
+    };
+    report.recompute_totals();
+    Ok(report)
+}
+
+pub fn hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aggregate::{Filters, build};
+    use crate::pricing::PricingTable;
+    use crate::types::{Agent, UsageRecord};
+    use chrono::TimeZone;
+
+    #[test]
+    fn json_round_trips_through_parse_and_merges_by_host() {
+        let rec = UsageRecord {
+            agent: Agent::Claude,
+            tool: "claude".into(),
+            project: "p".into(),
+            model: Some("claude-opus-5".into()),
+            timestamp: Utc.with_ymd_and_hms(2026, 8, 24, 12, 0, 0).unwrap(),
+            tokens: TokenCounts {
+                input: 10,
+                output: 5,
+                cache_write: 1,
+                cache_read: 2,
+            },
+            cache_write_1h: 0,
+            embedded_cost: Some(1.5),
+        };
+        let mut warn = Warnings::default();
+        let mut local = build(
+            &[rec],
+            &Filters::default(),
+            &PricingTable::default(),
+            &mut warn,
+        );
+        local.set_host("a");
+        let out = Output {
+            json: true,
+            color: false,
+            verbose: false,
+            breakdown: false,
+            by_project: false,
+            hidden: false,
+            date_format: crate::date_format::DateFormatter::new("yyyy-mm-dd").unwrap(),
+            decimal_places: 2,
+        };
+        let text = render(&local, &out, &warn);
+        let mut remote = parse(&text).unwrap();
+        assert_eq!(remote.rows.len(), 1);
+        assert_eq!(remote.rows[0].key.host, "a");
+        assert_eq!(remote.rows[0].models["claude-opus-5"].tokens.input, 10);
+        assert!((remote.totals.cost - 1.5).abs() < 1e-9);
+        remote.set_host("b");
+        local.merge(remote);
+        assert_eq!(local.rows.len(), 2);
+        assert_eq!(local.totals.tokens.input, 20);
+        assert_eq!(local.hosts(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn rejects_other_schema_versions() {
+        assert!(parse(r#"{"schemaVersion":2,"rows":[]}"#).is_err());
+    }
 }
