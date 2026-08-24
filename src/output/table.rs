@@ -1,4 +1,3 @@
-use crate::analysis::projects::ProjectSummary;
 use crate::analysis::usage::{ModelUsage, ProjectUsage};
 use serde::Serialize;
 use tabled::{
@@ -58,21 +57,6 @@ pub struct ModelUsageRow {
     pub cost: String,
 }
 
-/// Row for project summary table (simplified view)
-#[derive(Tabled, Serialize, Debug)]
-pub struct ProjectSummaryRow {
-    #[tabled(rename = "Project")]
-    pub project: String,
-    #[tabled(rename = "Total Tokens")]
-    pub total_tokens: String,
-    #[tabled(rename = "Messages")]
-    pub messages: String,
-    #[tabled(rename = "Models")]
-    pub models: String,
-    #[tabled(rename = "Total Cost")]
-    pub total_cost: String,
-}
-
 /// Row for daily usage table
 #[derive(Tabled, Serialize, Debug)]
 pub struct DailyUsageRow {
@@ -92,36 +76,6 @@ pub struct DailyUsageRow {
     pub projects: String,
     #[tabled(rename = "Total Cost")]
     pub total_cost: String,
-}
-
-/// Row for active cycles table
-#[derive(Tabled, Serialize, Debug)]
-pub struct ActiveCycleRow {
-    #[tabled(rename = "Started")]
-    pub started: String,
-    #[tabled(rename = "Status")]
-    pub status: String,
-    #[tabled(rename = "Models")]
-    pub models: String,
-    #[tabled(rename = "Current → Projected")]
-    pub tokens_projection: String,
-    #[tabled(rename = "Cost → Projected")]
-    pub cost_projection: String,
-}
-
-/// Row for past cycles table  
-#[derive(Tabled, Serialize, Debug)]
-pub struct PastCycleRow {
-    #[tabled(rename = "Date")]
-    pub date: String,
-    #[tabled(rename = "Duration")]
-    pub duration: String,
-    #[tabled(rename = "Models")]
-    pub models: String,
-    #[tabled(rename = "Tokens")]
-    pub tokens: String,
-    #[tabled(rename = "Cost")]
-    pub cost: String,
 }
 
 impl ProjectUsageRow {
@@ -161,27 +115,6 @@ impl ModelUsageRow {
             messages: format_number(usage.message_count),
             cost: crate::models::currency::format_currency(
                 usage.cost_usd,
-                currency,
-                decimal_places,
-            ),
-        }
-    }
-}
-
-impl ProjectSummaryRow {
-    pub fn from_project_summary_with_currency(
-        summary: &ProjectSummary,
-        currency: &str,
-        decimal_places: u8,
-    ) -> Self {
-        let total_tokens = summary.total_input_tokens + summary.total_output_tokens;
-        Self {
-            project: summary.project_name.clone(),
-            total_tokens: format_number(total_tokens),
-            messages: format_number(summary.message_count),
-            models: summary.model_count.to_string(),
-            total_cost: crate::models::currency::format_currency(
-                summary.total_cost_usd,
                 currency,
                 decimal_places,
             ),
@@ -306,95 +239,6 @@ impl OutputFormat for Vec<ModelUsage> {
     }
 }
 
-impl OutputFormat for Vec<ProjectSummary> {
-    fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
-    }
-
-    fn to_table_with_currency_and_color(
-        &self,
-        currency: &str,
-        decimal_places: u8,
-        colored: bool,
-    ) -> String {
-        if self.is_empty() {
-            return "No project data found.".to_string();
-        }
-
-        let mut rows: Vec<ProjectSummaryRow> = self
-            .iter()
-            .map(|summary| {
-                ProjectSummaryRow::from_project_summary_with_currency(
-                    summary,
-                    currency,
-                    decimal_places,
-                )
-            })
-            .collect();
-
-        // Calculate totals for summary row
-        let total_input: u64 = self.iter().map(|p| p.total_input_tokens).sum();
-        let total_output: u64 = self.iter().map(|p| p.total_output_tokens).sum();
-        let total_messages: u64 = self.iter().map(|p| p.message_count).sum();
-        let total_models: usize = self.iter().map(|p| p.model_count).sum();
-        let total_cost: f64 = self.iter().map(|p| p.total_cost_usd).sum();
-
-        // Add totals row
-        rows.push(ProjectSummaryRow {
-            project: "TOTAL".to_string(),
-            total_tokens: format_number(total_input + total_output),
-            messages: format_number(total_messages),
-            models: total_models.to_string(),
-            total_cost: crate::models::currency::format_currency(
-                total_cost,
-                currency,
-                decimal_places,
-            ),
-        });
-
-        apply_table_style_with_color(Table::new(rows), colored, TableType::ProjectSummary)
-    }
-}
-
-impl OutputFormat for Vec<ActiveCycleRow> {
-    fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
-    }
-
-    fn to_table_with_currency_and_color(
-        &self,
-        _currency: &str,
-        _decimal_places: u8,
-        colored: bool,
-    ) -> String {
-        if self.is_empty() {
-            return "No active cycles found.".to_string();
-        }
-
-        apply_table_style_with_color(Table::new(self), colored, TableType::ActiveCycles)
-    }
-}
-
-impl OutputFormat for Vec<PastCycleRow> {
-    fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
-    }
-
-    fn to_table_with_currency_and_color(
-        &self,
-        _currency: &str,
-        _decimal_places: u8,
-        colored: bool,
-    ) -> String {
-        if self.is_empty() {
-            return "No past cycles found.".to_string();
-        }
-
-        apply_table_style_with_color(Table::new(self), colored, TableType::PastCycles)
-    }
-}
-
-/// Format a number with commas for thousands separator
 pub fn format_number(n: u64) -> String {
     if n == 0 {
         return "0".to_string();
@@ -419,11 +263,7 @@ pub fn format_number(n: u64) -> String {
 pub enum TableType {
     ProjectUsage,
     ModelUsage,
-    ProjectSummary,
     DailyUsage,
-    Conversations,
-    ActiveCycles,
-    PastCycles,
 }
 
 /// Strip ANSI escape codes from a string to get its visual length
@@ -474,13 +314,6 @@ pub fn apply_table_style_with_color(
                 table.modify(Columns::single(5), Color::FG_YELLOW); // Messages
                 table.modify(Columns::last(), Color::FG_RED); // Cost
             }
-            TableType::ProjectSummary => {
-                // Project, Total Tokens, Messages, Models, Total Cost
-                table.modify(Columns::single(1), Color::FG_BLUE); // Total Tokens
-                table.modify(Columns::single(2), Color::FG_YELLOW); // Messages
-                table.modify(Columns::single(3), Color::FG_CYAN); // Models
-                table.modify(Columns::last(), Color::FG_RED); // Total Cost
-            }
             TableType::DailyUsage => {
                 // Date, Input Tokens, Output Tokens, Cache Creation, Cache Read, Messages, Projects, Total Cost
                 table.modify(Columns::single(1), Color::FG_BLUE); // Input Tokens
@@ -490,33 +323,6 @@ pub fn apply_table_style_with_color(
                 table.modify(Columns::single(5), Color::FG_YELLOW); // Messages
                 table.modify(Columns::single(6), Color::FG_CYAN); // Projects
                 table.modify(Columns::last(), Color::FG_RED); // Total Cost
-            }
-            TableType::Conversations => {
-                // Conversation ID, Project, Messages, Total Cost, Efficiency, Models, Outliers, Duration
-                table.modify(Columns::single(2), Color::FG_YELLOW); // Messages
-                table.modify(Columns::single(3), Color::FG_RED); // Total Cost
-                table.modify(Columns::single(4), Color::FG_GREEN); // Efficiency
-                table.modify(Columns::single(5), Color::FG_BLUE); // Models
-                table.modify(Columns::single(6), Color::FG_MAGENTA); // Outliers
-                table.modify(Columns::single(7), Color::FG_CYAN); // Duration
-            }
-            TableType::ActiveCycles => {
-                // Started, Status, Models, Current → Projected, Cost → Projected
-                table.modify(Columns::single(1), Color::FG_GREEN); // Status
-                table.modify(Columns::single(2), Color::FG_CYAN); // Models
-                table.modify(Columns::single(3), Color::FG_BLUE); // Current → Projected
-                table.modify(Columns::last(), Color::FG_RED); // Cost → Projected
-                // Left-align first three columns for better readability
-                table.modify(Columns::new(0..3), Alignment::left());
-            }
-            TableType::PastCycles => {
-                // Date, Duration, Models, Tokens, Cost
-                table.modify(Columns::single(1), Color::FG_YELLOW); // Duration
-                table.modify(Columns::single(2), Color::FG_CYAN); // Models
-                table.modify(Columns::single(3), Color::FG_BLUE); // Tokens
-                table.modify(Columns::last(), Color::FG_RED); // Cost
-                // Left-align first three columns for better readability
-                table.modify(Columns::new(0..3), Alignment::left());
             }
         }
     } else {
