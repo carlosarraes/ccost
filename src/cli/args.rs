@@ -118,4 +118,45 @@ pub enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
+
+    /// Show conversation sessions grouped by session identifier
+    Sessions {
+        /// Filter by project name
+        #[arg(long)]
+        project: Option<String>,
+    },
+
+    /// Show Claude billing cycles (5-hour windows) with burn rate analysis
+    Cycles {
+        /// Filter by project name
+        #[arg(long)]
+        project: Option<String>,
+
+        /// Show only active cycles
+        #[arg(long)]
+        active: bool,
+
+        /// Show only past cycles
+        #[arg(long)]
+        past: bool,
+
+        /// Show detailed projections for active cycles
+        #[arg(long)]
+        projections: bool,
+    },
+
+    /// Real-time dashboard for active Claude sessions
+    Watch {
+        /// Filter by project name
+        #[arg(long)]
+        project: Option<String>,
+
+        /// Refresh interval in seconds
+        #[arg(long, default_value = "10")]
+        interval: u64,
+
+        /// Show dashboard once without auto-refresh
+        #[arg(long)]
+        once: bool,
+    },
 }

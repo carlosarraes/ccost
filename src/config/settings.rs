@@ -10,6 +10,7 @@ pub struct Config {
     pub output: OutputConfig,
     pub timezone: TimezoneConfig,
     pub pricing: PricingConfig,
+    pub subscription: SubscriptionConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +45,11 @@ pub struct PricingConfig {
     pub offline_fallback: bool, // Whether to fallback to static pricing offline
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubscriptionConfig {
+    pub plan: String, // "pro", "max5", "max20", "auto"
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -68,6 +74,9 @@ impl Default for Config {
                 source: "auto".to_string(),
                 cache_ttl_minutes: 60,
                 offline_fallback: true,
+            },
+            subscription: SubscriptionConfig {
+                plan: "max5".to_string(),
             },
         }
     }
@@ -281,6 +290,26 @@ impl Config {
         ));
         output.push('\n');
 
+        // Subscription settings
+        output.push_str(
+            "# =============================================================================\n",
+        );
+        output.push_str("# SUBSCRIPTION SETTINGS\n");
+        output.push_str(
+            "# =============================================================================\n",
+        );
+        output.push('\n');
+        output.push_str("[subscription]\n");
+        output.push_str("# Your Claude subscription plan:\n");
+        output.push_str("#   \"pro\"   - Pro plan (~7,000 tokens per 5-hour cycle)\n");
+        output.push_str("#   \"max5\"  - Max5 plan (~35,000 tokens per 5-hour cycle)\n");
+        output.push_str("#   \"max20\" - Max20 plan (~140,000 tokens per 5-hour cycle)\n");
+        output.push_str("#   \"auto\"  - Auto-detect based on highest historical usage\n");
+        output.push_str("# Default: max5\n");
+        output.push_str("# This affects cycle limit calculations and usage percentage displays\n");
+        output.push_str(&format!("plan = \"{}\"\n", self.subscription.plan));
+        output.push('\n');
+
         // Final notes
         output.push_str(
             "# =============================================================================\n",
@@ -374,6 +403,14 @@ impl Config {
                 self.pricing.offline_fallback = value
                     .parse()
                     .with_context(|| format!("Invalid boolean value: {value}"))?;
+            }
+            "subscription.plan" => {
+                if !["pro", "max5", "max20", "auto"].contains(&value) {
+                    anyhow::bail!(
+                        "Invalid subscription plan: {value}. Must be 'pro', 'max5', 'max20', or 'auto'"
+                    );
+                }
+                self.subscription.plan = value.to_string();
             }
             _ => anyhow::bail!("Unknown configuration key: {key}"),
         }

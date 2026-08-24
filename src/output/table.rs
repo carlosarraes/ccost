@@ -94,6 +94,36 @@ pub struct DailyUsageRow {
     pub total_cost: String,
 }
 
+/// Row for active cycles table
+#[derive(Tabled, Serialize, Debug)]
+pub struct ActiveCycleRow {
+    #[tabled(rename = "Started")]
+    pub started: String,
+    #[tabled(rename = "Status")]
+    pub status: String,
+    #[tabled(rename = "Models")]
+    pub models: String,
+    #[tabled(rename = "Current → Projected")]
+    pub tokens_projection: String,
+    #[tabled(rename = "Cost → Projected")]
+    pub cost_projection: String,
+}
+
+/// Row for past cycles table  
+#[derive(Tabled, Serialize, Debug)]
+pub struct PastCycleRow {
+    #[tabled(rename = "Date")]
+    pub date: String,
+    #[tabled(rename = "Duration")]
+    pub duration: String,
+    #[tabled(rename = "Models")]
+    pub models: String,
+    #[tabled(rename = "Tokens")]
+    pub tokens: String,
+    #[tabled(rename = "Cost")]
+    pub cost: String,
+}
+
 impl ProjectUsageRow {
     pub fn from_project_usage_with_currency(
         usage: &ProjectUsage,
@@ -326,6 +356,44 @@ impl OutputFormat for Vec<ProjectSummary> {
     }
 }
 
+impl OutputFormat for Vec<ActiveCycleRow> {
+    fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    fn to_table_with_currency_and_color(
+        &self,
+        _currency: &str,
+        _decimal_places: u8,
+        colored: bool,
+    ) -> String {
+        if self.is_empty() {
+            return "No active cycles found.".to_string();
+        }
+
+        apply_table_style_with_color(Table::new(self), colored, TableType::ActiveCycles)
+    }
+}
+
+impl OutputFormat for Vec<PastCycleRow> {
+    fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    fn to_table_with_currency_and_color(
+        &self,
+        _currency: &str,
+        _decimal_places: u8,
+        colored: bool,
+    ) -> String {
+        if self.is_empty() {
+            return "No past cycles found.".to_string();
+        }
+
+        apply_table_style_with_color(Table::new(self), colored, TableType::PastCycles)
+    }
+}
+
 /// Format a number with commas for thousands separator
 pub fn format_number(n: u64) -> String {
     if n == 0 {
@@ -354,6 +422,8 @@ pub enum TableType {
     ProjectSummary,
     DailyUsage,
     Conversations,
+    ActiveCycles,
+    PastCycles,
 }
 
 /// Strip ANSI escape codes from a string to get its visual length
@@ -429,6 +499,24 @@ pub fn apply_table_style_with_color(
                 table.modify(Columns::single(5), Color::FG_BLUE); // Models
                 table.modify(Columns::single(6), Color::FG_MAGENTA); // Outliers
                 table.modify(Columns::single(7), Color::FG_CYAN); // Duration
+            }
+            TableType::ActiveCycles => {
+                // Started, Status, Models, Current → Projected, Cost → Projected
+                table.modify(Columns::single(1), Color::FG_GREEN); // Status
+                table.modify(Columns::single(2), Color::FG_CYAN); // Models
+                table.modify(Columns::single(3), Color::FG_BLUE); // Current → Projected
+                table.modify(Columns::last(), Color::FG_RED); // Cost → Projected
+                // Left-align first three columns for better readability
+                table.modify(Columns::new(0..3), Alignment::left());
+            }
+            TableType::PastCycles => {
+                // Date, Duration, Models, Tokens, Cost
+                table.modify(Columns::single(1), Color::FG_YELLOW); // Duration
+                table.modify(Columns::single(2), Color::FG_CYAN); // Models
+                table.modify(Columns::single(3), Color::FG_BLUE); // Tokens
+                table.modify(Columns::last(), Color::FG_RED); // Cost
+                // Left-align first three columns for better readability
+                table.modify(Columns::new(0..3), Alignment::left());
             }
         }
     } else {

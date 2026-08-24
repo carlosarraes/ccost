@@ -6,6 +6,10 @@ pub mod timeline;
 pub mod timezone;
 pub mod usage;
 
+// Session and cycle analysis modules
+pub mod cycles;
+pub mod sessions;
+
 // Re-export key types for easier access
 pub use timezone::TimezoneCalculator;
 pub use usage::{CostCalculationMode, UsageFilter, UsageTracker};
