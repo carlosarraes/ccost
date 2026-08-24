@@ -17,23 +17,6 @@ impl ModelPricing {
             cache_cost_per_mtok: cache_cost,
         }
     }
-
-    /// Calculate cost for token usage in USD
-    pub fn calculate_cost(
-        &self,
-        input_tokens: u64,
-        output_tokens: u64,
-        cache_creation_tokens: u64,
-        cache_read_tokens: u64,
-    ) -> f64 {
-        let input_cost = (input_tokens as f64 / 1_000_000.0) * self.input_cost_per_mtok;
-        let output_cost = (output_tokens as f64 / 1_000_000.0) * self.output_cost_per_mtok;
-        let cache_creation_cost =
-            (cache_creation_tokens as f64 / 1_000_000.0) * self.cache_cost_per_mtok;
-        let cache_read_cost = (cache_read_tokens as f64 / 1_000_000.0) * self.cache_cost_per_mtok;
-
-        input_cost + output_cost + cache_creation_cost + cache_read_cost
-    }
 }
 
 #[derive(Debug)]
@@ -130,6 +113,7 @@ impl PricingManager {
     }
 
     /// Calculate cost for usage data
+    #[allow(dead_code)]
     pub fn calculate_cost_for_model(
         &self,
         model_name: &str,
@@ -139,12 +123,15 @@ impl PricingManager {
         cache_read_tokens: u64,
     ) -> f64 {
         let pricing = self.get_pricing_with_fallback(model_name);
-        pricing.calculate_cost(
-            input_tokens,
-            output_tokens,
-            cache_creation_tokens,
-            cache_read_tokens,
-        )
+
+        let input_cost = (input_tokens as f64 / 1_000_000.0) * pricing.input_cost_per_mtok;
+        let output_cost = (output_tokens as f64 / 1_000_000.0) * pricing.output_cost_per_mtok;
+        let cache_creation_cost =
+            (cache_creation_tokens as f64 / 1_000_000.0) * pricing.cache_cost_per_mtok;
+        let cache_read_cost =
+            (cache_read_tokens as f64 / 1_000_000.0) * pricing.cache_cost_per_mtok;
+
+        input_cost + output_cost + cache_creation_cost + cache_read_cost
     }
 
     /// Get enhanced pricing with live LiteLLM data if available
@@ -183,31 +170,6 @@ impl PricingManager {
             cache_read_tokens,
         );
         (cost, pricing.source)
-    }
-
-    /// Check if live pricing is enabled and available
-    pub fn is_live_pricing_enabled(&self) -> bool {
-        self.enable_live_pricing && self.litellm_client.is_some()
-    }
-
-    /// Get pricing source information
-    pub fn get_pricing_source_info(&self) -> String {
-        if self.is_live_pricing_enabled() {
-            if let Some(ref client) = self.litellm_client {
-                if client.has_fresh_cache() {
-                    format!(
-                        "Live (cached {}s ago)",
-                        client.cache_age_seconds().unwrap_or(0)
-                    )
-                } else {
-                    "Live (will fetch fresh data)".to_string()
-                }
-            } else {
-                "Static fallback".to_string()
-            }
-        } else {
-            "Static".to_string()
-        }
     }
 }
 

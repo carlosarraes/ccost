@@ -46,18 +46,7 @@ pub fn resolve_filters(
             let start = timezone_calc.this_month_start();
             (Some(start), None)
         }
-        Some(UsageTimeframe::Daily { days }) => {
-            let today = Utc::now().date_naive();
-            let days_ago = today - chrono::Duration::days(days as i64 - 1); // Include today
-            let start = match days_ago.and_hms_opt(0, 0, 0) {
-                Some(naive_dt) => Utc.from_utc_datetime(&naive_dt),
-                None => {
-                    eprintln!("Warning: Failed to create start datetime for {days} days ago");
-                    Utc::now() // Fallback to current time
-                }
-            };
-            (Some(start), None)
-        }
+        // Daily variant removed - handled by dedicated daily command
         None => (None, None),
     };
 

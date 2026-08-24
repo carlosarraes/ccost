@@ -335,20 +335,6 @@ impl LiteLLMClient {
             }
         }
     }
-
-    /// Check if cache is available and fresh
-    pub fn has_fresh_cache(&self) -> bool {
-        self.cache
-            .as_ref()
-            .map_or(false, |cache| !cache.is_expired())
-    }
-
-    /// Get cache age in seconds
-    pub fn cache_age_seconds(&self) -> Option<u64> {
-        self.cache
-            .as_ref()
-            .map(|cache| cache.timestamp.elapsed().as_secs())
-    }
 }
 
 impl Default for LiteLLMClient {
