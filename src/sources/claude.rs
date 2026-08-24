@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{Source, expand_tilde, parse_lines, project_name_from_cwd, walk_jsonl};
+use super::{ReadCtx, Source, expand_tilde, parse_lines, project_name_from_cwd, walk_jsonl};
 use crate::config::Config;
 use crate::dedup::{ClaudeKey, Dedup, Insert};
 use crate::types::{Agent, TokenCounts, UsageRecord, Warnings};
@@ -80,14 +80,17 @@ impl Source for Claude {
         "claude"
     }
 
-    fn read(&self, dedup: &mut Dedup, warn: &mut Warnings) -> Vec<UsageRecord> {
+    fn read(&self, ctx: &mut ReadCtx) -> Vec<UsageRecord> {
         let mut out = Vec::new();
         for dir in &self.dirs {
             for file in walk_jsonl(dir) {
+                if ctx.is_stale(&file) {
+                    continue;
+                }
                 let Ok(content) = fs::read_to_string(&file) else {
                     continue;
                 };
-                read_file(&content, &file, dir, dedup, warn, &mut out);
+                read_file(&content, &file, dir, ctx.dedup, ctx.warn, &mut out);
             }
         }
         out

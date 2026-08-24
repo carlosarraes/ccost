@@ -53,15 +53,23 @@ pub fn run() -> Result<()> {
         decimal_places: cfg.output.decimal_places,
     };
 
+    let range = timeframe::resolve(&timeframe, Local::now().date_naive());
     let mut warn = Warnings::default();
     let mut dedup = dedup::Dedup::default();
     let mut records = Vec::new();
-    for source in sources::discover_sources(&cfg, &mut warn) {
-        records.extend(source.read(&mut dedup, &mut warn));
+    {
+        let mut ctx = sources::ReadCtx {
+            dedup: &mut dedup,
+            warn: &mut warn,
+            min_mtime: min_mtime(range.since),
+        };
+        for source in sources::discover_sources(&cfg, ctx.warn) {
+            records.extend(source.read(&mut ctx));
+        }
     }
     let pricing = PricingTable::load(&cfg, cli.offline, &mut warn);
     let filters = Filters {
-        range: timeframe::resolve(&timeframe, Local::now().date_naive()),
+        range,
         projects: cli.project.clone(),
         model: cli.model.clone(),
         agents: cli.agent.clone(),
@@ -69,6 +77,18 @@ pub fn run() -> Result<()> {
     let report = aggregate::build(&records, &filters, &pricing, &mut warn);
     out.emit(&report, view, pricing.source, &warn);
     Ok(())
+}
+
+/// Start of the `since` day in local time, minus a day of slack for clock skew.
+fn min_mtime(since: Option<u32>) -> Option<std::time::SystemTime> {
+    let day = since?;
+    let date = chrono::NaiveDate::from_ymd_opt((day / 10_000) as i32, day / 100 % 100, day % 100)?;
+    let start = date
+        .and_hms_opt(0, 0, 0)?
+        .and_local_timezone(Local)
+        .single()?
+        - chrono::Days::new(1);
+    Some(std::time::SystemTime::from(start))
 }
 
 fn resolve_command(cli: &Cli) -> Result<(Timeframe, View)> {

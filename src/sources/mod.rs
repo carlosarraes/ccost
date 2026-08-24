@@ -1,7 +1,10 @@
 pub mod claude;
+pub mod codex;
+pub mod pi;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
 
@@ -9,9 +12,28 @@ use crate::config::Config;
 use crate::dedup::Dedup;
 use crate::types::{UsageRecord, Warnings};
 
+pub struct ReadCtx<'a> {
+    pub dedup: &'a mut Dedup,
+    pub warn: &'a mut Warnings,
+    /// Files last modified before this instant cannot hold records inside the requested
+    /// range (logs are append-only), so readers skip them.
+    pub min_mtime: Option<SystemTime>,
+}
+
+impl ReadCtx<'_> {
+    pub fn is_stale(&self, path: &Path) -> bool {
+        match self.min_mtime {
+            Some(min) => fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|m| m < min),
+            None => false,
+        }
+    }
+}
+
 pub trait Source {
     fn tool(&self) -> &str;
-    fn read(&self, dedup: &mut Dedup, warn: &mut Warnings) -> Vec<UsageRecord>;
+    fn read(&self, ctx: &mut ReadCtx) -> Vec<UsageRecord>;
 }
 
 /// Sources whose data directory exists; missing ones are skipped (noted in verbose mode).
@@ -24,6 +46,15 @@ pub fn discover_sources(cfg: &Config, warn: &mut Warnings) -> Vec<Box<dyn Source
         } else {
             out.push(Box::new(claude::Claude { dirs }));
         }
+    }
+    if cfg.sources.codex {
+        match codex::home_dir(cfg) {
+            Some(home) => out.push(Box::new(codex::Codex { home })),
+            None => warn.note("codex: no sessions directory found"),
+        }
+    }
+    for store in pi::stores(cfg) {
+        out.push(Box::new(store));
     }
     out
 }
@@ -76,10 +107,18 @@ pub fn parse_lines<T: DeserializeOwned>(
     needle: &str,
     warn: &mut Warnings,
 ) -> Vec<(usize, T)> {
+    parse_lines_if(content, |line| line.contains(needle), warn)
+}
+
+pub fn parse_lines_if<T: DeserializeOwned>(
+    content: &str,
+    keep: impl Fn(&str) -> bool,
+    warn: &mut Warnings,
+) -> Vec<(usize, T)> {
     content
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains(needle))
+        .filter(|(_, line)| keep(line))
         .filter_map(|(i, line)| match serde_json::from_str::<T>(line) {
             Ok(v) => Some((i + 1, v)),
             Err(_) => {

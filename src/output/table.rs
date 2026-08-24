@@ -119,7 +119,6 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
 }
 
 fn line(r: &Row, view: View, out: &Output, dim: bool) -> Line {
-    let models: Vec<String> = r.models.keys().map(|m| short_model(m)).collect();
     Line {
         date: if view == View::Daily {
             out.date_format.format_compact_day(r.key.date)
@@ -128,7 +127,7 @@ fn line(r: &Row, view: View, out: &Output, dim: bool) -> Line {
         },
         agent: r.key.agent.clone(),
         project: maybe_hide_project_name(&r.key.project, out.hidden),
-        models: models.join(", "),
+        models: models_cell(r),
         ..tokens_cells(r.tokens, r.cost, out, dim, |s| s.dimmed().to_string())
     }
 }
@@ -205,6 +204,23 @@ fn describe_range(report: &Report) -> String {
             u.map(iso).unwrap_or_else(|| "…".into())
         ),
     }
+}
+
+const MAX_MODELS_SHOWN: usize = 4;
+
+/// Up to four models by descending cost, then `+N more`.
+fn models_cell(r: &Row) -> String {
+    let mut models: Vec<(&String, &crate::aggregate::Bucket)> = r.models.iter().collect();
+    models.sort_by(|a, b| b.1.cost.total_cmp(&a.1.cost).then_with(|| a.0.cmp(b.0)));
+    let mut names: Vec<String> = models
+        .iter()
+        .take(MAX_MODELS_SHOWN)
+        .map(|(m, _)| short_model(m))
+        .collect();
+    if models.len() > MAX_MODELS_SHOWN {
+        names.push(format!("+{} more", models.len() - MAX_MODELS_SHOWN));
+    }
+    names.join(", ")
 }
 
 /// Strip a leading `claude-` and a trailing `-YYYYMMDD`; keep any `[store] ` prefix.
