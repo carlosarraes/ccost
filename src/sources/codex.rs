@@ -183,54 +183,52 @@ fn read_file(
                     model = p.model;
                 }
             }
-            Some("event_msg") => match p.kind.as_deref() {
-                Some("token_count") => {
-                    let Some(info) = p.info else { continue };
-                    let delta = match (info.last_token_usage, info.total_token_usage) {
-                        (Some(last), total) => {
-                            prev_total = total.unwrap_or(prev_total);
-                            last
-                        }
-                        (None, Some(total)) => {
-                            let d = total.delta_from(prev_total);
-                            prev_total = total;
-                            d
-                        }
-                        (None, None) => continue,
-                    };
-                    if child_start.is_some_and(|start| line_no < start) {
-                        continue;
+            Some("event_msg") if p.kind.as_deref() == Some("token_count") => {
+                let Some(info) = p.info else { continue };
+                let delta = match (info.last_token_usage, info.total_token_usage) {
+                    (Some(last), total) => {
+                        prev_total = total.unwrap_or(prev_total);
+                        last
                     }
-                    let tokens = delta.tokens();
-                    if tokens.total() == 0 {
-                        continue;
+                    (None, Some(total)) => {
+                        let d = total.delta_from(prev_total);
+                        prev_total = total;
+                        d
                     }
-                    let Some(ts) = line.timestamp.as_deref().and_then(parse_ts) else {
-                        continue;
-                    };
-                    // Fork without a marker: the replay burst is stamped at the fork instant.
-                    if forked
-                        && child_start.is_none()
-                        && session_start.is_some_and(|s| (ts - s).num_seconds().abs() <= 1)
-                    {
-                        continue;
-                    }
-                    used_fallback |= model.is_none();
-                    if !dedup.insert(format!("codex:{rel}:{line_no}")) {
-                        continue;
-                    }
-                    out.push(UsageRecord {
-                        agent: Agent::Codex,
-                        tool: "codex".into(),
-                        project: project.clone(),
-                        model: Some(model.clone().unwrap_or_else(|| FALLBACK_MODEL.into())),
-                        timestamp: ts,
-                        tokens,
-                        embedded_cost: None,
-                    });
+                    (None, None) => continue,
+                };
+                if child_start.is_some_and(|start| line_no < start) {
+                    continue;
                 }
-                _ => {}
-            },
+                let tokens = delta.tokens();
+                if tokens.total() == 0 {
+                    continue;
+                }
+                let Some(ts) = line.timestamp.as_deref().and_then(parse_ts) else {
+                    continue;
+                };
+                // Fork without a marker: the replay burst is stamped at the fork instant.
+                if forked
+                    && child_start.is_none()
+                    && session_start.is_some_and(|s| (ts - s).num_seconds().abs() <= 1)
+                {
+                    continue;
+                }
+                used_fallback |= model.is_none();
+                if !dedup.insert(format!("codex:{rel}:{line_no}")) {
+                    continue;
+                }
+                out.push(UsageRecord {
+                    agent: Agent::Codex,
+                    tool: "codex".into(),
+                    project: project.clone(),
+                    model: Some(model.clone().unwrap_or_else(|| FALLBACK_MODEL.into())),
+                    timestamp: ts,
+                    tokens,
+                    cache_write_1h: 0,
+                    embedded_cost: None,
+                });
+            }
             _ => {}
         }
     }

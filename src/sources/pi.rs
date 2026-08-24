@@ -136,7 +136,9 @@ fn read_file(
                     project = name;
                 }
             }
-            Some("message") => {
+            // Subagent worker transcripts carry `recordType` instead of `type`; treat a
+            // missing `type` as a message, like ccusage.
+            Some("message") | None => {
                 let Some(msg) = line.message else { continue };
                 if msg.role.as_deref() != Some("assistant") {
                     continue;
@@ -181,6 +183,7 @@ fn read_file(
                     model,
                     timestamp: ts,
                     tokens,
+                    cache_write_1h: 0,
                     embedded_cost,
                 });
             }
@@ -269,6 +272,18 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].tokens.input, 333);
         assert_eq!(out[0].embedded_cost, None);
+    }
+
+    #[test]
+    fn worker_transcripts_without_type_key_are_read() {
+        let line = r#"{"version":1,"recordType":"message","timestamp":"2026-08-24T15:19:15.680Z","cwd":"/home/u/projs/locus","message":{"role":"assistant","model":"gpt-5","usage":{"input":98811,"output":102,"cacheRead":0,"cacheWrite":0,"cost":0.0198846}}}"#;
+        let out = run(
+            &[("subagent-artifacts/x_worker_transcript.jsonl", line)],
+            "pi",
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].tokens.input, 98811);
+        assert_eq!(out[0].embedded_cost, None, "non-object cost is ignored");
     }
 
     #[test]

@@ -1,30 +1,15 @@
 # ccost Development Notes
 
-## Deduplication Accuracy Analysis (TASK-044-CRITICAL)
+## Architecture (v0.3)
 
-### Background
-ccost was showing higher costs (~$1250) compared to competitor tools (~$1120) for the same data, indicating less effective deduplication.
+Single crate, one pipeline: `sources/*` readers → `UsageRecord` → `aggregate::build` (filters, pricing via `pricing::PricingTable::cost`) → `output::{table,json}`. Timeframes resolve once in `timeframe.rs` (system local timezone). Config in `config.rs` (`~/.config/ccost/config.toml`).
 
-### Root Cause Analysis
-1. **Field Mapping Issues**: Original ccost used `uuid + request_id` but real JSONL data has `uuid + sessionId`
-2. **Missing Synthetic Filtering**: Competitor tools filter out `<synthetic>` model entries
-3. **Complex Fallback Strategy**: Original SHA256-based multi-tier fallbacks were less effective than simple concatenation
+### Source rules (mirror ccusage's Rust adapters)
+- **Claude**: only lines containing `"usage":{`; skip non-semver `version` and empty-string ids; dedup key `message.id + requestId`, second lookup on `message.id` alone when either entry `isSidechain` (parent wins, then more tokens); `<synthetic>` → tokens counted, model `None`; project from `cwd`.
+- **Codex**: `token_count.info.last_token_usage` is the per-response delta (diff `total_token_usage` when absent); `input = input_tokens − cached_input_tokens`, `cache_read = cached_input_tokens`; model from latest `turn_context`; forked/subagent rollouts count usage only after the first `inter_agent_communication*` event with `trigger_turn: true` (forks without a marker drop events stamped within 1 s of the fork).
+- **Pi / omp**: `type == "message"`, `role == "assistant"`, `message.usage`; embedded `usage.cost.total` wins; dedup key = store:project:session:timestamp:model:tokens:cost (ccusage parity: forks are not collapsed across files).
 
-### Solution Implementation
-1. **Added sessionId field** to UsageData struct to properly read JSONL data
-2. **Implemented synthetic model filtering** to exclude `<synthetic>` entries
-3. **Simplified hash strategy** to use `message.id:sessionId` concatenation (no fallbacks)
-4. **Stricter requirements**: Now requires BOTH message.id AND sessionId for deduplication
-
-### Current Status
-- Deduplication rate: ~12% (7349/61515 messages)
-- Target: ~18% deduplication rate for competitive parity
-- Cost difference: Still showing ~$130 higher than competitor tools
-
-### Next Steps
-- Investigate remaining accuracy gap
-- Analyze message patterns that competitor tools deduplicate but ccost doesn't
-- Consider additional filtering or normalization strategies
+Files whose mtime predates the requested range are skipped (logs are append-only).
 
 ## Development Workflow
 

@@ -38,7 +38,7 @@ jobs:
         run: cargo clippy --all-targets --all-features
         
       - name: Run tests
-        run: cargo test --verbose || echo "Tests have known issues - binary functionality verified separately"
+        run: cargo test --verbose
         
       - name: Build release
         run: cargo build --release --verbose

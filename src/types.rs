@@ -51,6 +51,8 @@ pub struct UsageRecord {
     pub model: Option<String>,
     pub timestamp: DateTime<Utc>,
     pub tokens: TokenCounts,
+    /// Part of `tokens.cache_write` written with a 1-hour TTL (Claude only); priced higher.
+    pub cache_write_1h: u64,
     /// Cost the tool itself recorded (Claude `costUSD`, Pi `usage.cost.total`).
     pub embedded_cost: Option<f64>,
 }

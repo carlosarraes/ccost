@@ -66,6 +66,9 @@ pub enum Match {
     Fallback,
 }
 
+/// 1-hour cache writes are not published anywhere; ccusage prices them at input × 2.
+const CACHE_WRITE_1H_INPUT_MULTIPLIER: f64 = 2.0;
+
 /// Rates used when a model is unknown everywhere (Sonnet-class pricing).
 pub const FALLBACK: Rates = Rates::new(3.0, 15.0, 3.75, 0.30);
 
@@ -177,7 +180,13 @@ impl PricingTable {
         if m == Match::Fallback {
             warn.unknown_models.insert(display.to_string());
         }
-        rates.cost(r.tokens)
+        let one_hour = r.cache_write_1h.min(r.tokens.cache_write);
+        let five_minute = TokenCounts {
+            cache_write: r.tokens.cache_write - one_hour,
+            ..r.tokens
+        };
+        rates.cost(five_minute)
+            + one_hour as f64 / 1_000_000.0 * rates.input * CACHE_WRITE_1H_INPUT_MULTIPLIER
     }
 }
 
@@ -386,6 +395,7 @@ mod tests {
                 cache_write: 0,
                 cache_read: 0,
             },
+            cache_write_1h: 0,
             embedded_cost: None,
         };
         assert_eq!(t.cost(&r, "mystery", &mut warn), FALLBACK.input);
@@ -396,6 +406,29 @@ mod tests {
         r.model = None;
         r.embedded_cost = None;
         assert_eq!(t.cost(&r, "", &mut warn), 0.0);
+    }
+
+    #[test]
+    fn one_hour_cache_writes_cost_twice_the_input_rate() {
+        let t = table(&["m"]); // input 1.0, cache_write 3.0 per Mtok
+        let mut warn = Warnings::default();
+        let r = UsageRecord {
+            agent: crate::types::Agent::Claude,
+            tool: "claude".into(),
+            project: "p".into(),
+            model: Some("m".into()),
+            timestamp: Utc::now(),
+            tokens: TokenCounts {
+                input: 0,
+                output: 0,
+                cache_write: 2_000_000,
+                cache_read: 0,
+            },
+            cache_write_1h: 1_000_000,
+            embedded_cost: None,
+        };
+        // 1M at 5m rate (3.0) + 1M at input×2 (2.0)
+        assert!((t.cost(&r, "m", &mut warn) - 5.0).abs() < 1e-9);
     }
 
     #[test]

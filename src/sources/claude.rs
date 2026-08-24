@@ -73,6 +73,14 @@ struct Usage {
     cache_creation_input_tokens: u64,
     #[serde(default)]
     cache_read_input_tokens: u64,
+    #[serde(default)]
+    cache_creation: Option<CacheCreation>,
+}
+
+#[derive(Deserialize, Default)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_1h_input_tokens: u64,
 }
 
 impl Source for Claude {
@@ -138,6 +146,9 @@ fn read_file(
             model: msg.model.filter(|m| m != "<synthetic>"),
             timestamp: ts,
             tokens,
+            cache_write_1h: usage
+                .cache_creation
+                .map_or(0, |c| c.ephemeral_1h_input_tokens),
             embedded_cost: line.cost_usd,
         };
         match msg.id.as_deref() {
@@ -260,6 +271,17 @@ mod tests {
         assert!(
             is_semver_prefix("2.0.1") && is_semver_prefix("1.2.3-beta") && !is_semver_prefix("2.0")
         );
+    }
+
+    #[test]
+    fn reads_one_hour_cache_creation_split() {
+        let l = line("m1", "r1", false, 1).replace(
+            r#""cache_creation_input_tokens":0"#,
+            r#""cache_creation_input_tokens":300,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":200}"#,
+        );
+        let out = run(&[&l]);
+        assert_eq!(out[0].tokens.cache_write, 300);
+        assert_eq!(out[0].cache_write_1h, 200);
     }
 
     #[test]
