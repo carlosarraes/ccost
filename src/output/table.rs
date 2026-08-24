@@ -1,369 +1,279 @@
-use crate::analysis::usage::{ModelUsage, ProjectUsage};
-use serde::Serialize;
+use colored::Colorize;
 use tabled::{
     Table, Tabled,
     settings::{
-        Alignment, Color, Style,
-        object::{Columns, Object, Rows},
+        Alignment, Style,
+        object::{Columns, Rows},
     },
 };
 
-/// Trait for items that can be displayed as tables or JSON
-pub trait OutputFormat {
-    fn to_json(&self) -> Result<String, serde_json::Error>;
-    fn to_table_with_currency_and_color(
-        &self,
-        currency: &str,
-        decimal_places: u8,
-        colored: bool,
-    ) -> String;
-}
+use super::{Output, View};
+use crate::aggregate::{Report, Row};
+use crate::privacy::maybe_hide_project_name;
+use crate::timeframe::iso;
+use crate::types::TokenCounts;
 
-/// Row for project usage summary table
-#[derive(Tabled, Serialize, Debug)]
-pub struct ProjectUsageRow {
-    #[tabled(rename = "Project")]
-    pub project: String,
-    #[tabled(rename = "Input Tokens")]
-    pub input_tokens: String,
-    #[tabled(rename = "Output Tokens")]
-    pub output_tokens: String,
-    #[tabled(rename = "Cache Creation")]
-    pub cache_creation: String,
-    #[tabled(rename = "Cache Read")]
-    pub cache_read: String,
-    #[tabled(rename = "Messages")]
-    pub messages: String,
-    #[tabled(rename = "Total Cost")]
-    pub total_cost: String,
-}
+const COMPACT_THRESHOLD: usize = 100;
 
-/// Row for model usage breakdown table
-#[derive(Tabled, Serialize, Debug)]
-pub struct ModelUsageRow {
-    #[tabled(rename = "Model")]
-    pub model: String,
-    #[tabled(rename = "Input Tokens")]
-    pub input_tokens: String,
-    #[tabled(rename = "Output Tokens")]
-    pub output_tokens: String,
-    #[tabled(rename = "Cache Creation")]
-    pub cache_creation: String,
-    #[tabled(rename = "Cache Read")]
-    pub cache_read: String,
-    #[tabled(rename = "Messages")]
-    pub messages: String,
-    #[tabled(rename = "Cost")]
-    pub cost: String,
-}
-
-/// Row for daily usage table
-#[derive(Tabled, Serialize, Debug)]
-pub struct DailyUsageRow {
+#[derive(Tabled)]
+struct Line {
     #[tabled(rename = "Date")]
-    pub date: String,
-    #[tabled(rename = "Input Tokens")]
-    pub input_tokens: String,
-    #[tabled(rename = "Output Tokens")]
-    pub output_tokens: String,
-    #[tabled(rename = "Cache Creation")]
-    pub cache_creation: String,
+    date: String,
+    #[tabled(rename = "Agent")]
+    agent: String,
+    #[tabled(rename = "Project")]
+    project: String,
+    #[tabled(rename = "Models")]
+    models: String,
+    #[tabled(rename = "Input")]
+    input: String,
+    #[tabled(rename = "Output")]
+    output: String,
+    #[tabled(rename = "Cache Create")]
+    cache_write: String,
     #[tabled(rename = "Cache Read")]
-    pub cache_read: String,
-    #[tabled(rename = "Messages")]
-    pub messages: String,
-    #[tabled(rename = "Projects")]
-    pub projects: String,
-    #[tabled(rename = "Total Cost")]
-    pub total_cost: String,
+    cache_read: String,
+    #[tabled(rename = "Total Tokens")]
+    total: String,
+    #[tabled(rename = "Cost (USD)")]
+    cost: String,
 }
 
-impl ProjectUsageRow {
-    pub fn from_project_usage_with_currency(
-        usage: &ProjectUsage,
-        currency: &str,
-        decimal_places: u8,
-    ) -> Self {
-        Self {
-            project: usage.project_name.clone(),
-            input_tokens: format_number(usage.total_input_tokens),
-            output_tokens: format_number(usage.total_output_tokens),
-            cache_creation: format_number(usage.total_cache_creation_tokens),
-            cache_read: format_number(usage.total_cache_read_tokens),
-            messages: format_number(usage.message_count),
-            total_cost: crate::models::currency::format_currency(
-                usage.total_cost_usd,
-                currency,
-                decimal_places,
-            ),
+pub fn render(report: &Report, view: View, out: &Output) -> String {
+    let rows = report.fold(view == View::Daily, out.by_project);
+    if rows.is_empty() {
+        return format!("No usage found for {}.", describe_range(report));
+    }
+    let compact = !out.json && super::stdout_is_tty() && terminal_width() < COMPACT_THRESHOLD;
+    let show_cache_write = rows.iter().any(|r| r.tokens.cache_write > 0);
+    let mut lines: Vec<Line> = Vec::new();
+    for r in &rows {
+        lines.push(line(r, view, out, false));
+        if out.breakdown {
+            let mut models: Vec<(&String, &crate::aggregate::Bucket)> = r.models.iter().collect();
+            models.sort_by(|a, b| b.1.cost.total_cmp(&a.1.cost));
+            for (m, b) in models {
+                lines.push(Line {
+                    date: String::new(),
+                    agent: String::new(),
+                    project: String::new(),
+                    models: paint(format!("  └─ {}", short_model(m)), out.color, |s| {
+                        s.dimmed().to_string()
+                    }),
+                    ..tokens_cells(b.tokens, b.cost, out, out.color, |s| s.dimmed().to_string())
+                });
+            }
         }
     }
+    lines.push(Line {
+        date: if view == View::Daily {
+            paint("Total".into(), out.color, |s| s.yellow().to_string())
+        } else {
+            String::new()
+        },
+        agent: if view == View::Daily {
+            String::new()
+        } else {
+            paint("Total".into(), out.color, |s| s.yellow().to_string())
+        },
+        project: String::new(),
+        models: String::new(),
+        ..tokens_cells(
+            report.totals.tokens,
+            report.totals.cost,
+            out,
+            out.color,
+            |s| s.yellow().to_string(),
+        )
+    });
+    let mut table = Table::new(lines);
+    table.with(Style::blank());
+    table.modify(Rows::new(1..), Alignment::right());
+    table.modify(Columns::new(0..4), Alignment::left());
+    // Drop columns from the right so earlier indexes stay valid.
+    let mut drop = Vec::new();
+    if compact {
+        drop.extend([8usize, 7, 6]);
+    } else if !show_cache_write {
+        drop.push(6);
+    }
+    if !out.by_project {
+        drop.push(2);
+    }
+    if view != View::Daily {
+        drop.push(0);
+    }
+    drop.sort_unstable_by(|a, b| b.cmp(a));
+    for c in drop {
+        table.with(tabled::settings::Disable::column(Columns::single(c)));
+    }
+    if out.color {
+        table.modify(Rows::first(), tabled::settings::Color::BOLD);
+    }
+    let rendered = table.to_string();
+    let mut text = insert_rules(&rendered);
+    if compact {
+        text.push_str("\n(compact: widen the terminal to see cache and total-token columns)");
+    }
+    text
 }
 
-impl ModelUsageRow {
-    pub fn from_model_usage_with_currency(
-        usage: &ModelUsage,
-        currency: &str,
-        decimal_places: u8,
-    ) -> Self {
-        Self {
-            model: usage.model_name.clone(),
-            input_tokens: format_number(usage.input_tokens),
-            output_tokens: format_number(usage.output_tokens),
-            cache_creation: format_number(usage.cache_creation_tokens),
-            cache_read: format_number(usage.cache_read_tokens),
-            messages: format_number(usage.message_count),
-            cost: crate::models::currency::format_currency(
-                usage.cost_usd,
-                currency,
-                decimal_places,
-            ),
-        }
-    }
-}
-
-impl DailyUsageRow {
-    pub fn from_daily_usage_with_currency(
-        usage: &crate::analysis::DailyUsage,
-        currency: &str,
-        decimal_places: u8,
-    ) -> Self {
-        Self {
-            date: usage.date.clone(),
-            input_tokens: format_number(usage.total_input_tokens),
-            output_tokens: format_number(usage.total_output_tokens),
-            cache_creation: format_number(usage.total_cache_creation_tokens),
-            cache_read: format_number(usage.total_cache_read_tokens),
-            messages: format_number(usage.message_count),
-            projects: usage.projects_count.to_string(),
-            total_cost: crate::models::currency::format_currency(
-                usage.total_cost_usd,
-                currency,
-                decimal_places,
-            ),
-        }
-    }
-}
-
-impl OutputFormat for Vec<ProjectUsage> {
-    fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
-    }
-
-    fn to_table_with_currency_and_color(
-        &self,
-        currency: &str,
-        decimal_places: u8,
-        colored: bool,
-    ) -> String {
-        if self.is_empty() {
-            return "No usage data found.".to_string();
-        }
-
-        let mut rows: Vec<ProjectUsageRow> = self
-            .iter()
-            .map(|usage| {
-                ProjectUsageRow::from_project_usage_with_currency(usage, currency, decimal_places)
-            })
-            .collect();
-
-        // Calculate totals for summary row
-        let total_input: u64 = self.iter().map(|p| p.total_input_tokens).sum();
-        let total_output: u64 = self.iter().map(|p| p.total_output_tokens).sum();
-        let total_cache_creation: u64 = self.iter().map(|p| p.total_cache_creation_tokens).sum();
-        let total_cache_read: u64 = self.iter().map(|p| p.total_cache_read_tokens).sum();
-        let total_messages: u64 = self.iter().map(|p| p.message_count).sum();
-        let total_cost: f64 = self.iter().map(|p| p.total_cost_usd).sum();
-
-        // Add totals row
-        rows.push(ProjectUsageRow {
-            project: "TOTAL".to_string(),
-            input_tokens: format_number(total_input),
-            output_tokens: format_number(total_output),
-            cache_creation: format_number(total_cache_creation),
-            cache_read: format_number(total_cache_read),
-            messages: format_number(total_messages),
-            total_cost: crate::models::currency::format_currency(
-                total_cost,
-                currency,
-                decimal_places,
-            ),
-        });
-
-        apply_table_style_with_color(Table::new(rows), colored, TableType::ProjectUsage)
+fn line(r: &Row, view: View, out: &Output, dim: bool) -> Line {
+    let models: Vec<String> = r.models.keys().map(|m| short_model(m)).collect();
+    Line {
+        date: if view == View::Daily {
+            out.date_format.format_compact_day(r.key.date)
+        } else {
+            String::new()
+        },
+        agent: r.key.agent.clone(),
+        project: maybe_hide_project_name(&r.key.project, out.hidden),
+        models: models.join(", "),
+        ..tokens_cells(r.tokens, r.cost, out, dim, |s| s.dimmed().to_string())
     }
 }
 
-impl OutputFormat for Vec<ModelUsage> {
-    fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+fn tokens_cells(
+    t: TokenCounts,
+    cost: f64,
+    out: &Output,
+    styled: bool,
+    style: fn(&str) -> String,
+) -> Line {
+    let cell = |v: u64| paint(format_number(v), styled, style);
+    Line {
+        date: String::new(),
+        agent: String::new(),
+        project: String::new(),
+        models: String::new(),
+        input: cell(t.input),
+        output: cell(t.output),
+        cache_write: cell(t.cache_write),
+        cache_read: cell(t.cache_read),
+        total: cell(t.total()),
+        cost: paint(format_cost(cost, out.decimal_places), styled, style),
     }
+}
 
-    fn to_table_with_currency_and_color(
-        &self,
-        currency: &str,
-        decimal_places: u8,
-        colored: bool,
-    ) -> String {
-        if self.is_empty() {
-            return "No model usage data found.".to_string();
+fn paint(s: String, on: bool, style: fn(&str) -> String) -> String {
+    if on { style(&s) } else { s }
+}
+
+/// Header rule after the first line and a rule before the totals line.
+fn insert_rules(rendered: &str) -> String {
+    let lines: Vec<&str> = rendered.lines().collect();
+    if lines.len() < 2 {
+        return rendered.to_string();
+    }
+    let width = display_width(lines[0]);
+    let rule = "─".repeat(width);
+    let mut out = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i == 1 || i == lines.len() - 1 {
+            out.push_str(&rule);
+            out.push('\n');
         }
-
-        let mut rows: Vec<ModelUsageRow> = self
-            .iter()
-            .map(|usage| {
-                ModelUsageRow::from_model_usage_with_currency(usage, currency, decimal_places)
-            })
-            .collect();
-
-        // Calculate totals for summary row
-        let total_input: u64 = self.iter().map(|m| m.input_tokens).sum();
-        let total_output: u64 = self.iter().map(|m| m.output_tokens).sum();
-        let total_cache_creation: u64 = self.iter().map(|m| m.cache_creation_tokens).sum();
-        let total_cache_read: u64 = self.iter().map(|m| m.cache_read_tokens).sum();
-        let total_messages: u64 = self.iter().map(|m| m.message_count).sum();
-        let total_cost: f64 = self.iter().map(|m| m.cost_usd).sum();
-
-        // Add totals row
-        rows.push(ModelUsageRow {
-            model: "TOTAL".to_string(),
-            input_tokens: format_number(total_input),
-            output_tokens: format_number(total_output),
-            cache_creation: format_number(total_cache_creation),
-            cache_read: format_number(total_cache_read),
-            messages: format_number(total_messages),
-            cost: crate::models::currency::format_currency(total_cost, currency, decimal_places),
-        });
-
-        apply_table_style_with_color(Table::new(rows), colored, TableType::ModelUsage)
+        out.push_str(l);
+        if i + 1 < lines.len() {
+            out.push('\n');
+        }
     }
+    out
+}
+
+fn display_width(s: &str) -> usize {
+    let mut w = 0;
+    let mut in_escape = false;
+    for c in s.chars() {
+        match (in_escape, c) {
+            (true, 'm') => in_escape = false,
+            (true, _) => {}
+            (false, '\u{1b}') => in_escape = true,
+            (false, _) => w += 1,
+        }
+    }
+    w
+}
+
+fn describe_range(report: &Report) -> String {
+    match (report.range.since, report.range.until) {
+        (None, None) => "all time".into(),
+        (Some(s), Some(u)) if s == u => iso(s),
+        (s, u) => format!(
+            "{} → {}",
+            s.map(iso).unwrap_or_else(|| "…".into()),
+            u.map(iso).unwrap_or_else(|| "…".into())
+        ),
+    }
+}
+
+/// Strip a leading `claude-` and a trailing `-YYYYMMDD`; keep any `[store] ` prefix.
+pub fn short_model(m: &str) -> String {
+    let (prefix, name) = match m.find("] ") {
+        Some(i) if m.starts_with('[') => (&m[..i + 2], &m[i + 2..]),
+        _ => ("", m),
+    };
+    let name = name.strip_prefix("claude-").unwrap_or(name);
+    let name = match name.rsplit_once('-') {
+        Some((head, tail)) if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => name,
+    };
+    format!("{prefix}{name}")
 }
 
 pub fn format_number(n: u64) -> String {
-    if n == 0 {
-        return "0".to_string();
-    }
-
-    let mut result = String::new();
     let s = n.to_string();
-    let chars: Vec<char> = s.chars().collect();
-
-    for (i, ch) in chars.iter().enumerate() {
-        if i > 0 && (chars.len() - i) % 3 == 0 {
-            result.push(',');
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
         }
-        result.push(*ch);
+        out.push(c);
     }
-
-    result
+    out
 }
 
-/// Table type enum for proper column coloring
-#[derive(Debug, Clone)]
-pub enum TableType {
-    ProjectUsage,
-    ModelUsage,
-    DailyUsage,
+pub fn format_cost(v: f64, decimals: u8) -> String {
+    format!("${v:.prec$}", prec = decimals as usize)
 }
 
-/// Strip ANSI escape codes from a string to get its visual length
-fn strip_ansi_codes(s: &str) -> String {
-    // This regex matches ANSI escape sequences
-    let ansi_regex = regex::Regex::new(r"\x1b\[[0-9;]*m").unwrap();
-    ansi_regex.replace_all(s, "").to_string()
+fn terminal_width() -> usize {
+    if let Some(w) = std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()) {
+        return w;
+    }
+    // SAFETY: TIOCGWINSZ only writes into the provided winsize struct.
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
+            return ws.ws_col as usize;
+        }
+    }
+    120
 }
 
-/// Apply modern table styling with optional column colors
-pub fn apply_table_style_with_color(
-    mut table: Table,
-    colored: bool,
-    table_type: TableType,
-) -> String {
-    // Start with no borders
-    let style = Style::blank();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // First apply the base style
-    table.with(style);
-
-    // Set alignment
-    table.modify(Rows::new(1..), Alignment::right()); // Right-align all data rows
-    table.modify(Columns::new(0..1), Alignment::left()); // Left-align first column (project/model names)
-
-    // Apply header styling based on colored flag
-    if colored {
-        // Apply bold to headers
-        table.modify(Rows::first(), Color::BOLD);
-
-        // Apply column-specific colors to headers AND data
-        match table_type {
-            TableType::ProjectUsage => {
-                // Project, Input Tokens, Output Tokens, Cache Creation, Cache Read, Messages, Total Cost
-                table.modify(Columns::single(1), Color::FG_BLUE); // Input Tokens
-                table.modify(Columns::single(2), Color::FG_BLUE); // Output Tokens  
-                table.modify(Columns::single(3), Color::FG_GREEN); // Cache Creation
-                table.modify(Columns::single(4), Color::FG_GREEN); // Cache Read
-                table.modify(Columns::single(5), Color::FG_YELLOW); // Messages
-                table.modify(Columns::last(), Color::FG_RED); // Total Cost
-            }
-            TableType::ModelUsage => {
-                // Model, Input Tokens, Output Tokens, Cache Creation, Cache Read, Messages, Cost
-                table.modify(Columns::single(1), Color::FG_BLUE); // Input Tokens
-                table.modify(Columns::single(2), Color::FG_BLUE); // Output Tokens  
-                table.modify(Columns::single(3), Color::FG_GREEN); // Cache Creation
-                table.modify(Columns::single(4), Color::FG_GREEN); // Cache Read
-                table.modify(Columns::single(5), Color::FG_YELLOW); // Messages
-                table.modify(Columns::last(), Color::FG_RED); // Cost
-            }
-            TableType::DailyUsage => {
-                // Date, Input Tokens, Output Tokens, Cache Creation, Cache Read, Messages, Projects, Total Cost
-                table.modify(Columns::single(1), Color::FG_BLUE); // Input Tokens
-                table.modify(Columns::single(2), Color::FG_BLUE); // Output Tokens  
-                table.modify(Columns::single(3), Color::FG_GREEN); // Cache Creation
-                table.modify(Columns::single(4), Color::FG_GREEN); // Cache Read
-                table.modify(Columns::single(5), Color::FG_YELLOW); // Messages
-                table.modify(Columns::single(6), Color::FG_CYAN); // Projects
-                table.modify(Columns::last(), Color::FG_RED); // Total Cost
-            }
-        }
-    } else {
-        // Make headers bold and white (default non-colored mode)
-        table.modify(Rows::first(), Color::FG_WHITE | Color::BOLD);
-
-        // Always apply red to cost column (last column) even in non-colored mode
-        table.modify(Columns::last().not(Rows::first()), Color::FG_RED);
+    #[test]
+    fn short_model_rules() {
+        assert_eq!(short_model("claude-opus-5-20260101"), "opus-5");
+        assert_eq!(short_model("claude-sonnet-4-5"), "sonnet-4-5");
+        assert_eq!(short_model("[omp] claude-sonnet-5"), "[omp] sonnet-5");
+        assert_eq!(short_model("gpt-5-codex"), "gpt-5-codex");
     }
 
-    let mut result = table.to_string();
-
-    // Add horizontal lines manually with proper Unicode characters
-    let lines: Vec<&str> = result.lines().collect();
-    if lines.len() > 2 {
-        // Calculate the visual width by stripping ANSI codes from the first line
-        let line_width = strip_ansi_codes(lines[0]).len();
-        let separator = "─".repeat(line_width); // Use Unicode box-drawing character
-
-        let mut new_result = String::new();
-        // Add header
-        new_result.push_str(lines[0]);
-        new_result.push('\n');
-        // Add separator after header
-        new_result.push_str(&separator);
-        new_result.push('\n');
-
-        // Add all data rows except the last
-        for line in lines.iter().take(lines.len() - 1).skip(1) {
-            new_result.push_str(line);
-            new_result.push('\n');
-        }
-
-        // Add separator before totals
-        new_result.push_str(&separator);
-        new_result.push('\n');
-        // Add totals row
-        new_result.push_str(lines[lines.len() - 1]);
-
-        result = new_result;
+    #[test]
+    fn number_and_cost_formatting() {
+        assert_eq!(format_number(0), "0");
+        assert_eq!(format_number(999), "999");
+        assert_eq!(format_number(1234567), "1,234,567");
+        assert_eq!(format_cost(12.345, 2), "$12.35");
+        assert_eq!(format_cost(1.0, 0), "$1");
     }
 
-    result
+    #[test]
+    fn display_width_ignores_ansi() {
+        assert_eq!(display_width("\u{1b}[33mabc\u{1b}[0m"), 3);
+    }
 }

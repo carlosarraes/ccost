@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::NaiveDate;
 
 /// Supported date format options for table output
 #[derive(Debug, Clone, PartialEq)]
@@ -36,15 +36,6 @@ impl DateFormat {
     pub fn format_naive_date(&self, date: &NaiveDate) -> String {
         date.format(self.to_chrono_format()).to_string()
     }
-
-    /// Format a date with time for table display (date + time)
-    pub fn format_datetime_with_time(&self, datetime: &DateTime<Utc>) -> String {
-        match self {
-            DateFormat::YearMonthDay => datetime.format("%Y-%m-%d %H:%M").to_string(),
-            DateFormat::DayMonthYear => datetime.format("%d-%m-%Y %H:%M").to_string(),
-            DateFormat::MonthDayYear => datetime.format("%m-%d-%Y %H:%M").to_string(),
-        }
-    }
 }
 
 /// Utility struct for formatting dates according to configuration
@@ -60,27 +51,22 @@ impl DateFormatter {
         Ok(Self { table_format })
     }
 
-    /// Format a DateTime with time for table output
-    pub fn format_for_table_with_time(&self, datetime: &DateTime<Utc>) -> String {
-        self.table_format.format_datetime_with_time(datetime)
-    }
-
     /// Format a NaiveDate for table output
     pub fn format_naive_date_for_table(&self, date: &NaiveDate) -> String {
         self.table_format.format_naive_date(date)
     }
 
-    /// Format a NaiveDate for JSON output (always ISO)
-    pub fn format_naive_date_for_json(&self, date: &NaiveDate) -> String {
-        // JSON output always uses ISO format regardless of config
-        date.format("%Y-%m-%d").to_string()
+    /// Format a compact `YYYYMMDD` local day for table output.
+    pub fn format_compact_day(&self, day: u32) -> String {
+        NaiveDate::from_ymd_opt((day / 10_000) as i32, day / 100 % 100, day % 100)
+            .map(|d| self.format_naive_date_for_table(&d))
+            .unwrap_or_else(|| day.to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone};
 
     #[test]
     fn test_date_format_from_config() {
@@ -112,24 +98,6 @@ mod tests {
         assert_eq!(DateFormat::YearMonthDay.to_chrono_format(), "%Y-%m-%d");
         assert_eq!(DateFormat::DayMonthYear.to_chrono_format(), "%d-%m-%Y");
         assert_eq!(DateFormat::MonthDayYear.to_chrono_format(), "%m-%d-%Y");
-    }
-
-    #[test]
-    fn test_datetime_with_time_formatting() {
-        let dt = Utc.with_ymd_and_hms(2024, 3, 15, 14, 30, 0).unwrap();
-
-        assert_eq!(
-            DateFormat::YearMonthDay.format_datetime_with_time(&dt),
-            "2024-03-15 14:30"
-        );
-        assert_eq!(
-            DateFormat::DayMonthYear.format_datetime_with_time(&dt),
-            "15-03-2024 14:30"
-        );
-        assert_eq!(
-            DateFormat::MonthDayYear.format_datetime_with_time(&dt),
-            "03-15-2024 14:30"
-        );
     }
 
     #[test]
