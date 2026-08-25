@@ -88,7 +88,7 @@ Command-line flags override config values.
 
 ## Multiple machines
 
-`--ssh` runs `ccost --json` on each host over `ssh -o BatchMode=yes` (so keys must be set up), with the same date range and filters, and merges the rows with the local report. Hosts that are unreachable or lack the binary are reported as warnings and skipped. Remote hosts bucket days in their own local timezone. Install the same `ccost` binary on each host in `~/.local/bin` or `~/.cargo/bin`.
+`--ssh` runs `ccost --json` on each host over `ssh -o BatchMode=yes` (so keys must be set up), with the same date range and filters, and merges the rows with the local report. Hosts that are unreachable or lack the binary are reported as warnings and skipped. Remote hosts bucket days in their own local timezone and rows are labelled by the ssh alias. Put `ccost` on each host with `just deploy <host>` (copies the binary when OS/arch match, otherwise syncs the source and builds it there with cargo) — it must end up in `~/.local/bin` or `~/.cargo/bin`.
 
 ## JSON
 
@@ -100,7 +100,8 @@ Command-line flags override config values.
 just build            # release build → ~/.local/bin/ccost
 just check            # fmt --check, clippy -D warnings, tests, release build
 just run today -v     # debug build + run
-just deploy zapsign   # copy the binary to another host's ~/.local/bin
+just deploy zapsign   # install on another host (copy binary, or build from source there)
+just deploy-all       # same for every concrete Host in ~/.ssh/config
 just release-build    # static musl binary in dist/
 just release 0.4.0    # bump, tag v0.4.0, push (CI attaches binaries)
 just parity           # compare this month's totals with ccusage
