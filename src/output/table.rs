@@ -71,17 +71,31 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
             }
         }
     }
+    let group_breaks: Vec<usize> = if show_host {
+        rows.windows(2)
+            .enumerate()
+            .filter(|(_, w)| w[0].key.host != w[1].key.host)
+            .map(|(i, _)| i + 1)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let total_label = paint("Total".into(), out.color, |s| s.yellow().to_string());
     lines.push(Line {
-        host: String::new(),
-        date: if view == View::Daily {
-            paint("Total".into(), out.color, |s| s.yellow().to_string())
+        host: if show_host {
+            total_label.clone()
         } else {
             String::new()
         },
-        agent: if view == View::Daily {
-            String::new()
+        date: if view == View::Daily && !show_host {
+            total_label.clone()
         } else {
-            paint("Total".into(), out.color, |s| s.yellow().to_string())
+            String::new()
+        },
+        agent: if view != View::Daily && !show_host {
+            total_label
+        } else {
+            String::new()
         },
         project: String::new(),
         models: String::new(),
@@ -124,7 +138,7 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
         table.modify(Rows::first(), tabled::settings::Color::BOLD);
     }
     let rendered = table.to_string();
-    let mut text = insert_rules(&rendered);
+    let mut text = insert_rules(&rendered, &group_breaks, out.breakdown);
     if compact {
         text.push_str("\n(compact: widen the terminal to see cache and total-token columns)");
     }
@@ -173,18 +187,24 @@ fn paint(s: String, on: bool, style: fn(&str) -> String) -> String {
     if on { style(&s) } else { s }
 }
 
-/// Header rule after the first line and a rule before the totals line.
-fn insert_rules(rendered: &str) -> String {
+/// Header rule after the first line, a rule before the totals line, and a thin rule between
+/// host groups (`group_breaks` are data-row indexes; only used without breakdown sub-rows,
+/// whose extra lines would shift them).
+fn insert_rules(rendered: &str, group_breaks: &[usize], breakdown: bool) -> String {
     let lines: Vec<&str> = rendered.lines().collect();
     if lines.len() < 2 {
         return rendered.to_string();
     }
     let width = display_width(lines[0]);
     let rule = "─".repeat(width);
+    let thin = "┄".repeat(width);
     let mut out = String::new();
     for (i, l) in lines.iter().enumerate() {
         if i == 1 || i == lines.len() - 1 {
             out.push_str(&rule);
+            out.push('\n');
+        } else if !breakdown && i > 1 && group_breaks.contains(&(i - 1)) {
+            out.push_str(&thin);
             out.push('\n');
         }
         out.push_str(l);
@@ -221,7 +241,7 @@ fn describe_range(report: &Report) -> String {
     }
 }
 
-const MAX_MODELS_SHOWN: usize = 4;
+const MAX_MODELS_SHOWN: usize = 3;
 
 /// Up to four models by descending cost, then `+N more`.
 fn models_cell(r: &Row) -> String {
@@ -238,18 +258,20 @@ fn models_cell(r: &Row) -> String {
     names.join(", ")
 }
 
-/// Strip a leading `claude-` and a trailing `-YYYYMMDD`; keep any `[store] ` prefix.
+/// Display name for the Models cell: drop a `[store] ` prefix (the Agent column already says
+/// it), any `provider/` prefix, a leading `claude-`, and a trailing `-YYYYMMDD`.
 pub fn short_model(m: &str) -> String {
-    let (prefix, name) = match m.find("] ") {
-        Some(i) if m.starts_with('[') => (&m[..i + 2], &m[i + 2..]),
-        _ => ("", m),
+    let name = match m.find("] ") {
+        Some(i) if m.starts_with('[') => &m[i + 2..],
+        _ => m,
     };
+    let name = name.rsplit('/').next().unwrap_or(name);
     let name = name.strip_prefix("claude-").unwrap_or(name);
     let name = match name.rsplit_once('-') {
         Some((head, tail)) if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()) => head,
         _ => name,
     };
-    format!("{prefix}{name}")
+    name.to_string()
 }
 
 pub fn format_number(n: u64) -> String {
@@ -265,7 +287,14 @@ pub fn format_number(n: u64) -> String {
 }
 
 pub fn format_cost(v: f64, decimals: u8) -> String {
-    format!("${v:.prec$}", prec = decimals as usize)
+    let s = format!("{v:.prec$}", prec = decimals as usize);
+    let (int, frac) = s.split_once('.').map_or((s.as_str(), ""), |(i, f)| (i, f));
+    let grouped = format_number(int.parse().unwrap_or(0));
+    if frac.is_empty() {
+        format!("${grouped}")
+    } else {
+        format!("${grouped}.{frac}")
+    }
 }
 
 fn terminal_width() -> usize {
@@ -290,7 +319,11 @@ mod tests {
     fn short_model_rules() {
         assert_eq!(short_model("claude-opus-5-20260101"), "opus-5");
         assert_eq!(short_model("claude-sonnet-4-5"), "sonnet-4-5");
-        assert_eq!(short_model("[omp] claude-sonnet-5"), "[omp] sonnet-5");
+        assert_eq!(short_model("[omp] claude-sonnet-5"), "sonnet-5");
+        assert_eq!(
+            short_model("deepseek/deepseek-v4-flash-0731"),
+            "deepseek-v4-flash-0731"
+        );
         assert_eq!(short_model("gpt-5-codex"), "gpt-5-codex");
     }
 
@@ -300,6 +333,7 @@ mod tests {
         assert_eq!(format_number(999), "999");
         assert_eq!(format_number(1234567), "1,234,567");
         assert_eq!(format_cost(12.345, 2), "$12.35");
+        assert_eq!(format_cost(15869.72, 2), "$15,869.72");
         assert_eq!(format_cost(1.0, 0), "$1");
     }
 
