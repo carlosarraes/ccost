@@ -52,13 +52,13 @@ impl Output {
             return;
         }
         println!("{}", table::render(report, view, self));
-        let lines = warn.lines();
-        if !lines.is_empty() && (self.verbose || !warn.unknown_models.is_empty()) {
-            for l in lines {
-                if self.verbose || l.starts_with("no pricing") {
-                    eprintln!("warning: {l}");
-                }
-            }
+        let lines = if self.verbose {
+            warn.lines()
+        } else {
+            warn.important_lines()
+        };
+        for l in lines {
+            eprintln!("warning: {l}");
         }
         if self.verbose {
             eprintln!("pricing source: {pricing_source}");

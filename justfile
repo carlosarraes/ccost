@@ -89,10 +89,20 @@ release VERSION:
     git push origin HEAD "v{{VERSION}}"
     echo "pushed v{{VERSION}}; GitHub Actions will attach the binaries"
 
-# Copy the release binary to another machine's ~/.local/bin, e.g. `just deploy zapsign`
+# Install ccost on another machine: copies this binary when the OS/arch match, otherwise
+# syncs the source and builds there with its cargo. e.g. `just deploy zapsign`
 deploy HOST: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    remote=$(ssh -o BatchMode=yes {{HOST}} 'uname -sm')
     ssh -o BatchMode=yes {{HOST}} 'mkdir -p ~/.local/bin'
-    scp -q target/release/{{binary}} {{HOST}}:~/.local/bin/{{binary}}
+    if [ "$remote" = "$(uname -sm)" ]; then
+        scp -q target/release/{{binary}} {{HOST}}:~/.local/bin/{{binary}}
+    else
+        echo "{{HOST}} is $remote; building from source there"
+        rsync -aq --delete --exclude target --exclude dist --exclude .git ./ {{HOST}}:.cache/ccost-src/
+        ssh -o BatchMode=yes {{HOST}} 'export PATH="$HOME/.cargo/bin:$PATH"; cd ~/.cache/ccost-src && cargo build --release -q && cp target/release/{{binary}} ~/.local/bin/{{binary}}'
+    fi
     ssh -o BatchMode=yes {{HOST}} '~/.local/bin/{{binary}} --version'
 
 # Deploy to every concrete Host in ~/.ssh/config

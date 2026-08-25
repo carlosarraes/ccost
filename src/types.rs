@@ -61,7 +61,10 @@ pub struct UsageRecord {
 pub struct Warnings {
     pub skipped_lines: u64,
     pub unknown_models: BTreeSet<String>,
+    /// Diagnostics shown only in verbose mode.
     pub messages: Vec<String>,
+    /// Problems that change the result (e.g. a host that could not be included); always shown.
+    pub failures: Vec<String>,
 }
 
 impl Warnings {
@@ -69,13 +72,35 @@ impl Warnings {
         self.messages.push(msg.into());
     }
 
+    pub fn fail(&mut self, msg: impl Into<String>) {
+        self.failures.push(msg.into());
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.skipped_lines == 0 && self.unknown_models.is_empty() && self.messages.is_empty()
+        self.skipped_lines == 0
+            && self.unknown_models.is_empty()
+            && self.messages.is_empty()
+            && self.failures.is_empty()
+    }
+
+    /// Lines that must be shown even without `--verbose`.
+    pub fn important_lines(&self) -> Vec<String> {
+        let mut out = self.failures.clone();
+        if !self.unknown_models.is_empty() {
+            let models: Vec<&str> = self.unknown_models.iter().map(String::as_str).collect();
+            out.push(format!(
+                "no pricing for {} (priced at fallback rates): {}",
+                if models.len() == 1 { "model" } else { "models" },
+                models.join(", ")
+            ));
+        }
+        out
     }
 
     /// Human-readable lines, used for stderr and the JSON `warnings` array.
     pub fn lines(&self) -> Vec<String> {
-        let mut out = self.messages.clone();
+        let mut out = self.failures.clone();
+        out.extend(self.messages.iter().cloned());
         if self.skipped_lines > 0 {
             out.push(format!(
                 "{} unreadable JSONL lines skipped",

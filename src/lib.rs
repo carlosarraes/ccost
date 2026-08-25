@@ -79,7 +79,7 @@ pub fn run() -> Result<()> {
     if let Some(hosts) = &cli.ssh {
         let hosts: Vec<String> = hosts.iter().filter(|h| !h.is_empty()).cloned().collect();
         let hosts = if hosts.is_empty() {
-            ssh::config_hosts()?
+            ssh::config_hosts(&cfg.ssh)?
         } else {
             hosts
         };

@@ -13,6 +13,29 @@ pub struct Config {
     pub output: OutputConfig,
     pub pricing: PricingConfig,
     pub sources: SourcesConfig,
+    pub ssh: SshConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshConfig {
+    /// Hosts for `--ssh`; empty = every concrete `Host` in ~/.ssh/config.
+    pub hosts: Vec<String>,
+    /// Aliases never queried (git servers and the like).
+    pub exclude: Vec<String>,
+}
+
+impl Default for SshConfig {
+    fn default() -> Self {
+        Self {
+            hosts: Vec::new(),
+            exclude: vec![
+                "github.com".into(),
+                "gitlab.com".into(),
+                "bitbucket.org".into(),
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +111,15 @@ pub struct SourcePaths {
     pub pi: Option<String>,
 }
 
+fn split_list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 impl Config {
     pub fn path() -> Result<PathBuf> {
         let home = dirs::home_dir().context("cannot determine home directory")?;
@@ -127,6 +159,7 @@ impl Config {
              #           decimal_places, breakdown (per-model sub-rows)\n\
              # [pricing] live: fetch LiteLLM prices (cached cache_ttl_hours); overrides.\"model\" = {{ input, output, cache_write, cache_read }} USD/Mtok\n\
              # [sources] claude/codex/pi: enable readers; paths.*: custom data dirs; stores.<name>: extra Pi-format stores (omp)\n\
+             # [ssh]     hosts: machines for --ssh (empty = all concrete Hosts in ~/.ssh/config); exclude: aliases to skip\n\
              # Command-line flags override these values.\n\n{body}"
         ))
     }
@@ -167,6 +200,8 @@ impl Config {
             }
             "sources.paths.codex" => self.sources.paths.codex = Some(value.to_string()),
             "sources.paths.pi" => self.sources.paths.pi = Some(value.to_string()),
+            "ssh.hosts" => self.ssh.hosts = split_list(value),
+            "ssh.exclude" => self.ssh.exclude = split_list(value),
             _ => match key.strip_prefix("sources.stores.") {
                 Some(name) if !name.is_empty() => {
                     self.sources
@@ -176,7 +211,8 @@ impl Config {
                 _ => bail!(
                     "unknown key '{key}'. Valid keys: output.colored, output.date_format, output.decimal_places, output.breakdown, \
                      pricing.live, pricing.cache_ttl_hours, sources.claude, sources.codex, sources.pi, \
-                     sources.paths.claude, sources.paths.codex, sources.paths.pi, sources.stores.<name>"
+                     sources.paths.claude, sources.paths.codex, sources.paths.pi, sources.stores.<name>, \
+                     ssh.hosts, ssh.exclude (comma-separated)"
                 ),
             },
         }

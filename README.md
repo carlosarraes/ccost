@@ -78,6 +78,10 @@ pi = true
 # pi = "~/.pi/agent/sessions"
 [sources.stores]          # extra Pi-format stores, labelled by name
 omp = "~/.omp/agent/sessions"
+
+[ssh]
+hosts = []                # for --ssh; empty = every concrete Host in ~/.ssh/config
+exclude = ["github.com", "gitlab.com", "bitbucket.org"]
 ```
 
 Command-line flags override config values.

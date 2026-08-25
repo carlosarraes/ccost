@@ -10,14 +10,21 @@ use crate::types::Warnings;
 
 const CONNECT_TIMEOUT_SECS: u32 = 5;
 
-/// Concrete `Host` aliases from `~/.ssh/config` (patterns with `*`/`?`/`!` are skipped).
-pub fn config_hosts() -> Result<Vec<String>> {
+/// Hosts to query: `[ssh] hosts` from the config when set, else every concrete `Host`
+/// alias in `~/.ssh/config` (patterns with `*`/`?`/`!` skipped) minus `[ssh] exclude`.
+pub fn config_hosts(cfg: &crate::config::SshConfig) -> Result<Vec<String>> {
+    if !cfg.hosts.is_empty() {
+        return Ok(cfg.hosts.clone());
+    }
     let path = dirs::home_dir()
         .context("cannot determine home directory")?
         .join(".ssh")
         .join("config");
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(parse_hosts(&text))
+    Ok(parse_hosts(&text)
+        .into_iter()
+        .filter(|h| !cfg.exclude.contains(h))
+        .collect())
 }
 
 pub fn parse_hosts(text: &str) -> Vec<String> {
@@ -99,7 +106,7 @@ fn run_remote(host: &str, args: &[String]) -> Result<Report> {
     if !status.success() {
         let detail = stderr.lines().last().unwrap_or("").trim();
         return Err(match status.code() {
-            Some(127) => anyhow!("ccost not installed"),
+            Some(127) => anyhow!("ccost not installed (try `just deploy {host}`)"),
             Some(255) => anyhow!("ssh failed: {detail}"),
             _ => anyhow!("{detail}"),
         });
@@ -121,8 +128,11 @@ fn shell_quote(s: &str) -> String {
 pub fn merge_into(local: &mut Report, results: Vec<(String, Result<Report>)>, warn: &mut Warnings) {
     for (host, result) in results {
         match result {
-            Ok(report) => local.merge(report),
-            Err(e) => warn.note(format!("{host}: {e:#}")),
+            Ok(mut report) => {
+                report.set_host(&host);
+                local.merge(report);
+            }
+            Err(e) => warn.fail(format!("{host}: {e:#}")),
         }
     }
 }

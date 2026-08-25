@@ -95,8 +95,6 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
     });
     let mut table = Table::new(lines);
     table.with(Style::blank());
-    table.modify(Rows::new(1..), Alignment::right());
-    table.modify(Columns::new(0..5), Alignment::left());
     // Column indexes: 0 Host, 1 Date, 2 Agent, 3 Project, 4 Models, 5 Input, 6 Output,
     // 7 Cache Create, 8 Cache Read, 9 Total, 10 Cost. Drop from the right so indexes stay valid.
     let mut drop = Vec::new();
@@ -115,9 +113,13 @@ pub fn render(report: &Report, view: View, out: &Output) -> String {
         drop.push(0);
     }
     drop.sort_unstable_by(|a, b| b.cmp(a));
+    let text_columns = 5 - drop.iter().filter(|&&c| c < 5).count();
     for c in drop {
         table.with(tabled::settings::Disable::column(Columns::single(c)));
     }
+    // Alignment is applied after column removal: text columns left, numbers right.
+    table.modify(Rows::new(1..), Alignment::right());
+    table.modify(Columns::new(0..text_columns), Alignment::left());
     if out.color {
         table.modify(Rows::first(), tabled::settings::Color::BOLD);
     }
